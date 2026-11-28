@@ -10,7 +10,7 @@ async function bootstrap() {
     origin: 'http://localhost:5173',
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
-  })
+  });
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

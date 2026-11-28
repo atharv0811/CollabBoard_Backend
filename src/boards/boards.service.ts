@@ -1,200 +1,221 @@
 import {
-    BadRequestException,
-    ConflictException,
-    Injectable,
-    NotFoundException,
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
+import { BoardAccessService } from './access/board-access.service.js';
+import { BoardMembershipEvents } from './access/board-membership-events.js';
+import { BoardOperationsService } from '../collaboration/board-operations.service.js';
+import { toHttpException } from '../collaboration/operation-http.js';
 
 type CreateBoardData = {
-    name: string;
-    document: Prisma.InputJsonValue;
+  name: string;
+  document: Prisma.InputJsonValue;
 };
 
 @Injectable()
 export class BoardsService {
-    constructor(private readonly prisma: PrismaService) { }
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly access: BoardAccessService,
+    private readonly operations: BoardOperationsService,
+    private readonly membershipEvents: BoardMembershipEvents,
+  ) {}
 
-    private normalizeName(name: string): string {
-        return name.trim().replace(/\s+/g, ' ');
+  private normalizeName(name: string): string {
+    return name.trim().replace(/\s+/g, ' ');
+  }
+
+  private serializeBoard<
+    T extends {
+      createdAt: Date;
+      updatedAt: Date;
+    },
+  >(board: T) {
+    return {
+      ...board,
+      createdAt: board.createdAt.getTime(),
+      updatedAt: board.updatedAt.getTime(),
+    };
+  }
+
+  async createBoard(ownerId: string, data: CreateBoardData) {
+    const name = this.normalizeName(data.name);
+
+    if (!name || name.length > 80) {
+      throw new BadRequestException('Invalid board name');
     }
 
-    private serializeBoard<
-        T extends {
-            createdAt: Date;
-            updatedAt: Date;
+    const existing = await this.prisma.board.findFirst({
+      where: {
+        ownerId,
+        name: {
+          equals: name,
+          mode: 'insensitive',
         },
-    >(board: T) {
-        return {
-            ...board,
-            createdAt: board.createdAt.getTime(),
-            updatedAt: board.updatedAt.getTime(),
-        };
+      },
+    });
+
+    if (existing) {
+      throw new ConflictException('A board with this name already exists');
     }
 
-    async createBoard(ownerId: string, data: CreateBoardData) {
-        const name = this.normalizeName(data.name);
+    const board = await this.prisma.board.create({
+      data: {
+        name,
+        document: data.document,
+        ownerId,
+      },
+    });
 
-        if (!name || name.length > 80) {
-            throw new BadRequestException('Invalid board name');
-        }
+    return this.serializeBoard(board);
+  }
 
-        const existing = await this.prisma.board.findFirst({
-            where: {
-                ownerId,
-                name: {
-                    equals: name,
-                    mode: 'insensitive',
-                },
-            },
-        });
+  async listBoards(userId: string, pagination: PaginationQueryDto) {
+    const { page, limit } = pagination;
 
-        if (existing) {
-            throw new ConflictException('A board with this name already exists');
-        }
+    const skip = (page - 1) * limit;
+    const where = {
+      OR: [{ ownerId: userId }, { members: { some: { userId } } }],
+    };
 
-        const board = await this.prisma.board.create({
-            data: {
-                name,
-                document: data.document,
-                ownerId,
-            },
-        });
+    const [boards, total] = await Promise.all([
+      this.prisma.board.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true,
+          name: true,
+          ownerId: true,
+          createdAt: true,
+          updatedAt: true,
+          members: {
+            where: { userId },
+            select: { role: true },
+            take: 1,
+          },
+        },
+      }),
+      this.prisma.board.count({ where }),
+    ]);
 
-        return this.serializeBoard(board);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      boards: boards.map(({ members, ...board }) =>
+        this.serializeBoard({
+          ...board,
+          role: board.ownerId === userId ? 'OWNER' : members[0]?.role,
+        }),
+      ),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1 && total > 0,
+      },
+    };
+  }
+
+  async getBoard(userId: string, id: string) {
+    const role = await this.access.requirePermission(userId, id, 'board.view');
+
+    const board = await this.prisma.board.findUnique({
+      where: { id },
+    });
+
+    if (!board) {
+      throw new NotFoundException('Board not found');
     }
 
-    async listBoards(
-        ownerId: string,
-        pagination: PaginationQueryDto
-    ) {
-        const { page, limit } = pagination;
+    return { ...this.serializeBoard(board), role };
+  }
 
-        const skip = (page - 1) * limit;
+  async deleteBoard(userId: string, id: string) {
+    await this.access.requirePermission(userId, id, 'board.delete');
 
-        const [boards, total] = await Promise.all([
-            this.prisma.board.findMany({
-                where: { ownerId },
-                skip,
-                take: limit,
-                orderBy: [
-                    { updatedAt: 'desc' },
-                    { id: 'desc' }
-                ],
-                select: {
-                    id: true,
-                    name: true,
-                    createdAt: true,
-                    updatedAt: true,
-                },
-            }),
-            this.prisma.board.count({
-                where: { ownerId },
-            }),
-        ]);
+    const result = await this.prisma.board.deleteMany({
+      where: { id, ownerId: userId },
+    });
 
-        const totalPages = Math.ceil(total / limit);
-
-        return {
-            boards: boards.map((board) => this.serializeBoard(board)),
-            pagination: {
-                page,
-                limit,
-                total,
-                totalPages,
-                hasNextPage: page < totalPages,
-                hasPreviousPage: page > 1 && total > 0,
-            },
-        };
+    if (result.count === 0) {
+      throw new NotFoundException('Board not found');
     }
 
-    async getBoard(ownerId: string, id: string) {
-        const board = await this.prisma.board.findFirst({
-            where: { id, ownerId },
-        });
+    this.membershipEvents.publish({ kind: 'board-deleted', boardId: id });
 
-        if (!board) {
-            throw new NotFoundException('Board not found');
-        }
+    return {
+      message: 'Board deleted successfully',
+    };
+  }
 
-        return this.serializeBoard(board);
+  async renameBoard(ownerId: string, id: string, newName: string) {
+    await this.access.requirePermission(ownerId, id, 'board.rename');
+
+    const name = this.normalizeName(newName);
+
+    if (!name || name.length > 80) {
+      throw new BadRequestException('Invalid board name');
     }
 
-    async deleteBoard(ownerId: string, id: string) {
-        const result = await this.prisma.board.deleteMany({
-            where: { id, ownerId },
-        });
+    const board = await this.prisma.board.findFirst({
+      where: { id, ownerId },
+    });
 
-        if (result.count === 0) {
-            throw new NotFoundException('Board not found');
-        }
-
-        return {
-            message: 'Board deleted successfully',
-        };
+    if (!board) {
+      throw new NotFoundException('Board not found');
     }
 
-    async renameBoard(ownerId: string, id: string, newName: string) {
-        const name = this.normalizeName(newName);
+    const duplicate = await this.prisma.board.findFirst({
+      where: {
+        ownerId,
+        id: { not: id },
+        name: {
+          equals: name,
+          mode: 'insensitive',
+        },
+      },
+    });
 
-        if (!name || name.length > 80) {
-            throw new BadRequestException('Invalid board name');
-        }
-
-        const board = await this.prisma.board.findFirst({
-            where: { id, ownerId },
-        });
-
-        if (!board) {
-            throw new NotFoundException('Board not found');
-        }
-
-        const duplicate = await this.prisma.board.findFirst({
-            where: {
-                ownerId,
-                id: { not: id },
-                name: {
-                    equals: name,
-                    mode: 'insensitive',
-                },
-            },
-        });
-
-        if (duplicate) {
-            throw new ConflictException('A board with this name already exists');
-        }
-
-        const result = await this.prisma.board.updateMany({
-            where: {
-                id,
-                ownerId,
-            },
-            data: { name },
-        });
-
-        if (result.count === 0) {
-            throw new NotFoundException('Board not found');
-        }
-
-        return this.getBoard(ownerId, id);
+    if (duplicate) {
+      throw new ConflictException('A board with this name already exists');
     }
 
-    async updateDocument(
-        ownerId: string,
-        id: string,
-        document: Prisma.InputJsonValue,
-    ) {
-        const result = await this.prisma.board.updateMany({
-            where: { id, ownerId },
-            data: { document },
-        });
+    const result = await this.prisma.board.updateMany({
+      where: {
+        id,
+        ownerId,
+      },
+      data: { name },
+    });
 
-        if (result.count === 0) {
-            throw new NotFoundException('Board not found');
-        }
-
-        return this.getBoard(ownerId, id);
+    if (result.count === 0) {
+      throw new NotFoundException('Board not found');
     }
+
+    return this.getBoard(ownerId, id);
+  }
+
+  async updateDocument(
+    userId: string,
+    id: string,
+    document: Prisma.InputJsonValue,
+    baseRevision?: number,
+  ) {
+    try {
+      await this.operations.replaceDocument(userId, id, document, baseRevision);
+    } catch (error) {
+      throw toHttpException(error);
+    }
+
+    return this.getBoard(userId, id);
+  }
 }

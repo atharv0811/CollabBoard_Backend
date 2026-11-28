@@ -8,6 +8,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { SecurityModule } from './security/security.module.js';
 import { BoardsModule } from './boards/boards.module.js';
 import { UploadsModule } from './uploads/uploads.module.js';
+import { RealtimeModule } from './realtime/realtime.module.js';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { UploadsModule } from './uploads/uploads.module.js';
     SecurityModule,
     BoardsModule,
     UploadsModule,
+    RealtimeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

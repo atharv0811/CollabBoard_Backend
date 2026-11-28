@@ -1,9 +1,9 @@
 import { Request } from 'express';
 
 export interface AuthenticatedRequest extends Request {
-    user: {
-        sub: string;
-        iat: number;
-        exp: number;
-    };
+  user: {
+    sub: string;
+    iat: number;
+    exp: number;
+  };
 }

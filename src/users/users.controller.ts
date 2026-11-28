@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Inject, Post, Req, UseGuards, forwardRef } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Inject,
+  Post,
+  Req,
+  UseGuards,
+  forwardRef,
+} from '@nestjs/common';
 import { AuthService } from '../auth/auth.service.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { JwtAuthGuard } from '../security/guards/jwt-auth.guard.js';
@@ -11,8 +20,8 @@ export class UsersController {
   constructor(
     @Inject(forwardRef(() => AuthService))
     private readonly authService: AuthService,
-    private readonly usersService: UsersService
-  ) { }
+    private readonly usersService: UsersService,
+  ) {}
 
   @Post()
   createUser(@Body() createUserDto: CreateUserDto) {
@@ -21,6 +30,6 @@ export class UsersController {
 
   @Get('me')
   async getProfile(@Req() req: AuthenticatedRequest) {
-    return this.usersService.findById(req.user?.sub)
+    return this.usersService.findById(req.user?.sub);
   }
 }

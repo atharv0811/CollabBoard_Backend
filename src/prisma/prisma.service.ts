@@ -13,7 +13,8 @@ export class PrismaService
     adapter: PrismaPg;
     log: { emit: 'event'; level: 'query' | 'warn' | 'error' }[];
   }>
-  implements OnModuleInit, OnModuleDestroy {
+  implements OnModuleInit, OnModuleDestroy
+{
   private readonly logger = new Logger(PrismaService.name);
 
   constructor() {

@@ -274,7 +274,7 @@ describe('CollabBoard (e2e)', () => {
     });
 
     it('PATCH /boards/:id/document updates the document', async () => {
-      const next = { shapes: [] };
+      const next = { elements: [], viewport: { x: 0, y: 0, zoom: 1 } };
       const res = await http()
         .patch(`/boards/${boardId}/document`)
         .set(auth(tokenA))

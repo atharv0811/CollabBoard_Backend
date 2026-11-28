@@ -10,14 +10,14 @@ export type CreateUserData = {
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(private readonly prisma: PrismaService) {}
 
   async findByEmail(email: string) {
     return this.prisma.user.findUnique({
       where: { email },
       omit: {
-        passwordHash: true
-      }
+        passwordHash: true,
+      },
     });
   }
 
@@ -25,8 +25,8 @@ export class UsersService {
     return this.prisma.user.findUnique({
       where: { id },
       omit: {
-        passwordHash: true
-      }
+        passwordHash: true,
+      },
     });
   }
 

@@ -1,16 +1,22 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { BoardsService } from './boards.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { BoardAccessService } from './access/board-access.service.js';
+import { BoardMembershipEvents } from './access/board-membership-events.js';
+import { BoardOperationsService } from '../collaboration/board-operations.service.js';
+import { OperationError } from '../collaboration/operation.errors.js';
 
 describe('BoardsService', () => {
   let service: BoardsService;
   let prisma: {
     board: {
       findFirst: ReturnType<typeof vi.fn>;
+      findUnique: ReturnType<typeof vi.fn>;
       findMany: ReturnType<typeof vi.fn>;
       count: ReturnType<typeof vi.fn>;
       create: ReturnType<typeof vi.fn>;
@@ -18,6 +24,10 @@ describe('BoardsService', () => {
       deleteMany: ReturnType<typeof vi.fn>;
     };
   };
+
+  let access: { requirePermission: ReturnType<typeof vi.fn> };
+  let operations: { replaceDocument: ReturnType<typeof vi.fn> };
+  let membershipEvents: { publish: ReturnType<typeof vi.fn> };
 
   const ownerId = 'owner-1';
   const boardId = '11111111-1111-4111-8111-111111111111';
@@ -43,6 +53,7 @@ describe('BoardsService', () => {
     prisma = {
       board: {
         findFirst: vi.fn(),
+        findUnique: vi.fn(),
         findMany: vi.fn(),
         count: vi.fn(),
         create: vi.fn(),
@@ -50,7 +61,15 @@ describe('BoardsService', () => {
         deleteMany: vi.fn(),
       },
     };
-    service = new BoardsService(prisma as unknown as PrismaService);
+    access = { requirePermission: vi.fn().mockResolvedValue('OWNER') };
+    operations = { replaceDocument: vi.fn().mockResolvedValue({}) };
+    membershipEvents = { publish: vi.fn() };
+    service = new BoardsService(
+      prisma as unknown as PrismaService,
+      access as unknown as BoardAccessService,
+      operations as unknown as BoardOperationsService,
+      membershipEvents as unknown as BoardMembershipEvents,
+    );
   });
 
   it('should be defined', () => {
@@ -103,25 +122,46 @@ describe('BoardsService', () => {
   });
 
   describe('listBoards', () => {
-    it('paginates owner boards and returns metadata', async () => {
-      const row = { id: boardId, name: 'My Board', createdAt, updatedAt };
-      prisma.board.findMany.mockResolvedValue([row]);
+    it('paginates owned and shared boards and returns metadata with the role', async () => {
+      const row = {
+        id: boardId,
+        name: 'My Board',
+        ownerId,
+        createdAt,
+        updatedAt,
+      };
+      prisma.board.findMany.mockResolvedValue([{ ...row, members: [] }]);
       prisma.board.count.mockResolvedValue(25);
 
       const result = await service.listBoards(ownerId, { page: 2, limit: 10 });
 
+      const where = {
+        OR: [{ ownerId }, { members: { some: { userId: ownerId } } }],
+      };
       expect(prisma.board.findMany).toHaveBeenCalledWith({
-        where: { ownerId },
+        where,
         skip: 10,
         take: 10,
         orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, name: true, createdAt: true, updatedAt: true },
+        select: {
+          id: true,
+          name: true,
+          ownerId: true,
+          createdAt: true,
+          updatedAt: true,
+          members: {
+            where: { userId: ownerId },
+            select: { role: true },
+            take: 1,
+          },
+        },
       });
-      expect(prisma.board.count).toHaveBeenCalledWith({ where: { ownerId } });
+      expect(prisma.board.count).toHaveBeenCalledWith({ where });
       expect(result).toEqual({
         boards: [
           {
             ...row,
+            role: 'OWNER',
             createdAt: createdAt.getTime(),
             updatedAt: updatedAt.getTime(),
           },
@@ -155,24 +195,60 @@ describe('BoardsService', () => {
     });
   });
 
-  describe('getBoard', () => {
-    it('returns the serialized board scoped to the owner', async () => {
-      prisma.board.findFirst.mockResolvedValue(boardRow);
+  describe('listBoards for collaborators', () => {
+    it('reports the membership role for shared boards', async () => {
+      prisma.board.findMany.mockResolvedValue([
+        {
+          id: boardId,
+          name: 'Shared',
+          ownerId: 'someone-else',
+          createdAt,
+          updatedAt,
+          members: [{ role: 'VIEWER' }],
+        },
+      ]);
+      prisma.board.count.mockResolvedValue(1);
 
-      await expect(service.getBoard(ownerId, boardId)).resolves.toEqual(
-        serialized,
+      const result = await service.listBoards(ownerId, { page: 1, limit: 10 });
+
+      expect(result.boards[0]).toMatchObject({ role: 'VIEWER' });
+    });
+  });
+
+  describe('getBoard', () => {
+    it('returns the serialized board with the caller role', async () => {
+      prisma.board.findUnique.mockResolvedValue(boardRow);
+
+      await expect(service.getBoard(ownerId, boardId)).resolves.toEqual({
+        ...serialized,
+        role: 'OWNER',
+      });
+      expect(access.requirePermission).toHaveBeenCalledWith(
+        ownerId,
+        boardId,
+        'board.view',
       );
-      expect(prisma.board.findFirst).toHaveBeenCalledWith({
-        where: { id: boardId, ownerId },
+      expect(prisma.board.findUnique).toHaveBeenCalledWith({
+        where: { id: boardId },
       });
     });
 
-    it('throws NotFoundException when the board does not exist', async () => {
-      prisma.board.findFirst.mockResolvedValue(null);
+    it('returns the editor role to an editor', async () => {
+      access.requirePermission.mockResolvedValue('EDITOR');
+      prisma.board.findUnique.mockResolvedValue(boardRow);
 
-      await expect(service.getBoard(ownerId, boardId)).rejects.toBeInstanceOf(
-        NotFoundException,
-      );
+      await expect(
+        service.getBoard('editor-1', boardId),
+      ).resolves.toMatchObject({ role: 'EDITOR' });
+    });
+
+    it('throws NotFoundException when the caller has no access', async () => {
+      access.requirePermission.mockRejectedValue(new NotFoundException());
+
+      await expect(
+        service.getBoard('stranger', boardId),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.board.findUnique).not.toHaveBeenCalled();
     });
   });
 
@@ -186,6 +262,24 @@ describe('BoardsService', () => {
       expect(prisma.board.deleteMany).toHaveBeenCalledWith({
         where: { id: boardId, ownerId },
       });
+      expect(access.requirePermission).toHaveBeenCalledWith(
+        ownerId,
+        boardId,
+        'board.delete',
+      );
+      expect(membershipEvents.publish).toHaveBeenCalledWith({
+        kind: 'board-deleted',
+        boardId,
+      });
+    });
+
+    it('refuses editors and viewers', async () => {
+      access.requirePermission.mockRejectedValue(new ForbiddenException());
+
+      await expect(
+        service.deleteBoard('editor-1', boardId),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.board.deleteMany).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when nothing was deleted', async () => {
@@ -202,8 +296,8 @@ describe('BoardsService', () => {
       const renamed = { ...boardRow, name: 'New Name' };
       prisma.board.findFirst
         .mockResolvedValueOnce(boardRow)
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(renamed);
+        .mockResolvedValueOnce(null);
+      prisma.board.findUnique.mockResolvedValue(renamed);
       prisma.board.updateMany.mockResolvedValue({ count: 1 });
 
       const result = await service.renameBoard(
@@ -223,7 +317,25 @@ describe('BoardsService', () => {
         where: { id: boardId, ownerId },
         data: { name: 'New Name' },
       });
-      expect(result).toEqual({ ...serialized, name: 'New Name' });
+      expect(result).toEqual({
+        ...serialized,
+        name: 'New Name',
+        role: 'OWNER',
+      });
+      expect(access.requirePermission).toHaveBeenCalledWith(
+        ownerId,
+        boardId,
+        'board.rename',
+      );
+    });
+
+    it('refuses editors and viewers', async () => {
+      access.requirePermission.mockRejectedValue(new ForbiddenException());
+
+      await expect(
+        service.renameBoard('editor-1', boardId, 'New'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.board.updateMany).not.toHaveBeenCalled();
     });
 
     it('rejects an invalid name without touching the database', async () => {
@@ -269,10 +381,9 @@ describe('BoardsService', () => {
   });
 
   describe('updateDocument', () => {
-    it('updates the document and returns the board', async () => {
-      const newDocument = { shapes: [{ id: 1 }] };
-      prisma.board.updateMany.mockResolvedValue({ count: 1 });
-      prisma.board.findFirst.mockResolvedValue({
+    it('replaces the document through the operation service and returns the board', async () => {
+      const newDocument = { elements: [], viewport: { x: 0, y: 0, zoom: 1 } };
+      prisma.board.findUnique.mockResolvedValue({
         ...boardRow,
         document: newDocument,
       });
@@ -281,22 +392,48 @@ describe('BoardsService', () => {
         ownerId,
         boardId,
         newDocument,
+        4,
       );
 
-      expect(prisma.board.updateMany).toHaveBeenCalledWith({
-        where: { id: boardId, ownerId },
-        data: { document: newDocument },
+      expect(operations.replaceDocument).toHaveBeenCalledWith(
+        ownerId,
+        boardId,
+        newDocument,
+        4,
+      );
+      expect(result).toEqual({
+        ...serialized,
+        document: newDocument,
+        role: 'OWNER',
       });
-      expect(result).toEqual({ ...serialized, document: newDocument });
     });
 
-    it('throws NotFoundException when no board was updated', async () => {
-      prisma.board.updateMany.mockResolvedValue({ count: 0 });
+    it('maps a stale base revision to a conflict', async () => {
+      operations.replaceDocument.mockRejectedValue(
+        new OperationError('BASE_REVISION_MISMATCH', 'stale'),
+      );
 
       await expect(
         service.updateDocument(ownerId, boardId, document),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('maps invalid documents to a bad request', async () => {
+      operations.replaceDocument.mockRejectedValue(
+        new OperationError('INVALID_PAYLOAD', 'bad'),
+      );
+
+      await expect(
+        service.updateDocument(ownerId, boardId, document),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('propagates authorization failures', async () => {
+      operations.replaceDocument.mockRejectedValue(new NotFoundException());
+
+      await expect(
+        service.updateDocument('stranger', boardId, document),
       ).rejects.toBeInstanceOf(NotFoundException);
-      expect(prisma.board.findFirst).not.toHaveBeenCalled();
     });
   });
 });

@@ -21,17 +21,59 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  boards Board[]
+  boards      Board[]
+  memberships BoardMember[]
+  boardEvents BoardEvent[]
 }
 
 model Board {
-  id        String   @id @default(uuid()) @db.Uuid
-  name      String   @db.VarChar(80)
+  id        String        @id @default(uuid()) @db.Uuid
+  name      String        @db.VarChar(80)
   document  Json
-  ownerId   String   @db.Uuid
-  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  version   Int           @default(0)
+  ownerId   String        @db.Uuid
+  owner     User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  members   BoardMember[]
+  events    BoardEvent[]
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
 
   @@index([ownerId])
+}
+
+enum BoardRole {
+  EDITOR
+  VIEWER
+}
+
+model BoardMember {
+  id        String    @id @default(uuid()) @db.Uuid
+  boardId   String    @db.Uuid
+  userId    String    @db.Uuid
+  role      BoardRole @default(EDITOR)
+  createdAt DateTime  @default(now())
+
+  board Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([boardId, userId])
+  @@index([userId])
+}
+
+model BoardEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  eventId   String   @db.Uuid
+  boardId   String   @db.Uuid
+  revision  Int
+  userId    String   @db.Uuid
+  type      String
+  payload   Json
+  createdAt DateTime @default(now())
+
+  board Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([boardId, eventId])
+  @@unique([boardId, revision])
+  @@index([boardId, createdAt])
 }

@@ -1,12 +1,8 @@
-import {
-    IsNotEmpty,
-    IsString,
-    MaxLength,
-} from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 export class RenameBoardDto {
-    @IsString()
-    @IsNotEmpty()
-    @MaxLength(80)
-    name: string;
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  name: string;
 }
