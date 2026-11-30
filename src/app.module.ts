@@ -9,6 +9,8 @@ import { SecurityModule } from './security/security.module.js';
 import { BoardsModule } from './boards/boards.module.js';
 import { UploadsModule } from './uploads/uploads.module.js';
 import { RealtimeModule } from './realtime/realtime.module.js';
+import { ScheduleModule } from '@nestjs/schedule';
+import { CleanupModule } from './cleanup/cleanup.module.js';
 
 @Module({
   imports: [
@@ -22,8 +24,10 @@ import { RealtimeModule } from './realtime/realtime.module.js';
     BoardsModule,
     UploadsModule,
     RealtimeModule,
+    ScheduleModule.forRoot(),
+    CleanupModule,
   ],
   controllers: [AppController],
   providers: [AppService],
 })
-export class AppModule {}
+export class AppModule { }
